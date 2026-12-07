@@ -1,6 +1,6 @@
 import { DEFAULT_PALETTE, PALETTES } from './palettes'
 import { paletteLayout, randomPoints } from './random'
-import { POINT_COUNT } from './mesh/mesh'
+import { POINT_COUNT, type BlendSpace } from './mesh/mesh'
 
 export interface PointState {
   x: number
@@ -38,6 +38,8 @@ export interface GradientState {
   lockBorder: boolean
   /** Dither amplitude in 8-bit steps */
   grain: number
+  /** Colour space used to interpolate between colours */
+  blend: BlendSpace
   paletteId: string
   palette: string[]
   points: PointState[]
@@ -76,6 +78,7 @@ export function defaultState(): GradientState {
     seed: 2024,
     lockBorder: true,
     grain: 1.5,
+    blend: 'oklab',
     paletteId: palette.id,
     palette: [...palette.colors],
     points: paletteLayout(palette) ?? randomPoints(palette.colors, 2024),
@@ -143,6 +146,8 @@ export function sanitizeState(input: unknown): GradientState | null {
     seed: Math.round(num(raw.seed, 0, 0, 4294967295)),
     lockBorder: raw.lockBorder !== false,
     grain: num(raw.grain, 1, 0, 8),
+    // files and links from before the option existed were blended in linear light
+    blend: raw.blend === 'srgb' || raw.blend === 'oklab' ? raw.blend : 'linear',
     paletteId: known ? (raw.paletteId as string) : 'custom',
     palette: palette.length ? palette : [...new Set(points.map((p) => p.color))],
     points,
@@ -176,6 +181,11 @@ export function encodeHash(state: GradientState): string {
     state.palette.map((c) => c.slice(1)),
     state.points.map((p) => [round(p.x), round(p.y), p.color.slice(1)]),
   ]
+  const BLEND_CODE = { linear: 0, srgb: 1, oklab: 2 }
+  if (state.mode !== 'free' && state.blend !== 'linear') {
+    // placeholders for the free-mode slots so the blend lands at a fixed index
+    compact.push(0, [], state.base.slice(1), 1, 0, state.relaxAmount)
+  }
   if (state.mode === 'free') {
     compact.push(
       1,
@@ -186,6 +196,7 @@ export function encodeHash(state: GradientState): string {
       state.relaxAmount,
     )
   }
+  if (state.mode === 'free' || state.blend !== 'linear') compact.push(BLEND_CODE[state.blend])
   return 'g=' + toBase64Url(JSON.stringify(compact))
 }
 
@@ -210,6 +221,7 @@ export function decodeHash(hash: string): GradientState | null {
       warp: c[8] === 1 ? c[11] === 1 : true,
       relax: c[8] === 1 ? c[12] === 1 : false,
       relaxAmount: c[8] === 1 ? c[13] : 24,
+      blend: c[14] === 1 ? 'srgb' : c[14] === 2 ? 'oklab' : 'linear',
     })
   } catch {
     return null

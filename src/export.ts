@@ -18,6 +18,7 @@ export function toMeshParams(state: GradientState): RenderParams {
       relax: state.relax ? state.relaxAmount : 0,
       grain: state.grain,
       seed: state.seed,
+      blend: state.blend,
     }
   }
   return {
@@ -25,6 +26,7 @@ export function toMeshParams(state: GradientState): RenderParams {
     lockBorder: state.lockBorder,
     grain: state.grain,
     seed: state.seed,
+    blend: state.blend,
   }
 }
 
