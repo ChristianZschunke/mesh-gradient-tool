@@ -121,6 +121,18 @@ app.innerHTML = `
     </section>
 
     <section>
+      <h2>Blending</h2>
+      <div class="row">
+        <select id="blend" aria-label="Blend space" class="grow">
+          <option value="oklab">OKLab (even, natural)</option>
+          <option value="srgb">sRGB (like Figma / CSS)</option>
+          <option value="linear">Linear light (bright mid-tones)</option>
+        </select>
+      </div>
+      <p class="hint">The colour space colours are mixed in. Darks blend most differently.</p>
+    </section>
+
+    <section>
       <h2>Grain</h2>
       <div class="row">
         <input type="range" id="grain" min="0" max="4" step="0.1" aria-label="Grain" />
@@ -1156,6 +1168,12 @@ $<HTMLInputElement>('showHandles').addEventListener('change', (event) => {
   freeHandlesEl.classList.toggle('hidden', !show)
 })
 
+const blendSelect = $<HTMLSelectElement>('blend')
+blendSelect.addEventListener('change', () => {
+  state.blend = blendSelect.value as GradientState['blend']
+  onChange({ palette: false })
+})
+
 const grainInput = $<HTMLInputElement>('grain')
 grainInput.addEventListener('input', () => {
   state.grain = Number(grainInput.value)
@@ -1308,6 +1326,7 @@ function onChange(
     renderSwatches()
   }
   seedInput.value = String(state.seed)
+  blendSelect.value = state.blend
   if (grainField) grainInput.value = String(state.grain)
   $('grainValue').textContent = state.grain.toFixed(1)
   scheduleRender()

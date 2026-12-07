@@ -12,6 +12,10 @@
 
 export type RGB = [r: number, g: number, b: number] // sRGB, 0-1
 
+/** Colour space the gradient is interpolated in */
+export type BlendSpace = 'linear' | 'srgb' | 'oklab'
+const BLEND_ID: Record<BlendSpace, number> = { linear: 0, srgb: 1, oklab: 2 }
+
 export interface MeshPoint {
   /** Position in percent of the canvas. Clamped to 0-100 like the Figma shader. */
   x: number
@@ -29,6 +33,8 @@ export interface MeshParams {
   grain: number
   /** Changes the dither pattern */
   seed: number
+  /** Interpolation space, default 'linear' */
+  blend?: BlendSpace
 }
 
 export const GRID = 4
@@ -67,7 +73,19 @@ const FRAGMENT_SHADER = `#version 300 es
 precision highp float;
 in vec4 vColor;
 uniform vec2 uGrain; // x: amplitude (0-1 range, i.e. steps/255), y: seed offset
+uniform int uBlend; // 0 linear, 1 sRGB, 2 OKLab (a, b stored +.5)
 out vec4 o;
+vec3 oklabToLinear(vec3 c) {
+  float L = c.x, a = c.y - .5, b = c.z - .5;
+  float l = L + .3963377774*a + .2158037573*b;
+  float m = L - .1055613458*a - .0638541728*b;
+  float s = L - .0894841775*a - 1.2914855480*b;
+  l = l*l*l; m = m*m*m; s = s*s*s;
+  return vec3(
+    4.0767416621*l - 3.3077115913*m + .2309699292*s,
+    -1.2684380046*l + 2.6097574011*m - .3413193965*s,
+    -.0041960863*l - .7034186147*m + 1.7076147010*s);
+}
 vec3 toSrgb(vec3 c) {
   c = max(c, 0.);
   return mix(1.055*pow(c, vec3(1./2.4)) - .055, c*12.92, lessThanEqual(c, vec3(.0031308)));
@@ -81,13 +99,32 @@ void main() {
   vec2 fc = gl_FragCoord.xy + uGrain.y;
   // triangular distribution in [-1, 1]: decorrelates the 8-bit rounding error
   float n = hash(fc) + hash(fc * 1.3711 + 17.31) - 1.;
-  o = vec4(toSrgb(vColor.rgb) + n * uGrain.x, 1.);
+  vec3 rgb = uBlend == 1 ? vColor.rgb
+    : toSrgb(uBlend == 2 ? clamp(oklabToLinear(vColor.rgb), 0., 1.) : vColor.rgb);
+  o = vec4(rgb + n * uGrain.x, 1.);
 }`
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi)
 
 const toLinear = (v: number) =>
   v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
+
+/** An sRGB colour in the space the shader interpolates in (OKLab a/b are offset by .5 to stay in 0-1) */
+function encode(c: RGB, blend: BlendSpace = 'linear'): RGB {
+  if (blend === 'srgb') return c
+  const r = toLinear(c[0])
+  const g = toLinear(c[1])
+  const b = toLinear(c[2])
+  if (blend === 'linear') return [r, g, b]
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+  return [
+    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s + 0.5,
+    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s + 0.5,
+  ]
+}
 
 /**
  * Where a control point actually ends up: clamped to 0-100 and, with the border
@@ -143,6 +180,7 @@ export interface FreeParams {
   relax: number
   grain: number
   seed: number
+  blend?: BlendSpace
 }
 
 export type RenderParams = MeshParams | FreeParams
@@ -368,6 +406,7 @@ export class MeshRenderer {
       throw new Error(gl.getProgramInfoLog(program) ?? 'program link failed')
     }
     const loc: Loc = { program, grain: gl.getUniformLocation(program, 'uGrain') }
+    loc.uBlend = gl.getUniformLocation(program, 'uBlend')
     for (const name of names) loc[name] = gl.getUniformLocation(program, name)
     return loc
   }
@@ -431,19 +470,14 @@ export class MeshRenderer {
       handles.forEach((h, i) => {
         h0.set([h.x0 / 100, h.y0 / 100, Math.max(h.radius, 0.5) / 100, 0], i * 4)
         h1.set([h.x / 100, h.y / 100, 0, 0], i * 4)
-        hc.set([toLinear(h.color[0]), toLinear(h.color[1]), toLinear(h.color[2]), 1], i * 4)
+        hc.set([...encode(h.color, params.blend), 1], i * 4)
       })
       gl.uniform4fv(program.H0 as WebGLUniformLocation, h0)
       gl.uniform4fv(program.H1 as WebGLUniformLocation, h1)
       gl.uniform4fv(program.HC as WebGLUniformLocation, hc)
       gl.uniform1i(program.uCount as WebGLUniformLocation, handles.length)
       gl.uniform1f(program.uAspect as WebGLUniformLocation, this.canvas.width / this.canvas.height)
-      gl.uniform3f(
-        program.uBase as WebGLUniformLocation,
-        toLinear(params.base[0]),
-        toLinear(params.base[1]),
-        toLinear(params.base[2]),
-      )
+      gl.uniform3fv(program.uBase as WebGLUniformLocation, encode(params.base, params.blend))
       gl.uniform1f(program.uLock as WebGLUniformLocation, params.lockBorder ? 1 : 0)
       const relaxed = params.relax > 0
       gl.uniform1i(program.uRelax as WebGLUniformLocation, relaxed ? 1 : 0)
@@ -478,10 +512,7 @@ export class MeshRenderer {
       points.forEach((point, index) => {
         const [x, y] = effectivePosition(index, point.x, point.y, lockBorder)
         this.uniforms.set([x / 100, y / 100, 0, 0], index * 4)
-        this.uniforms.set(
-          [toLinear(point.color[0]), toLinear(point.color[1]), toLinear(point.color[2]), 1],
-          (16 + index) * 4,
-        )
+        this.uniforms.set([...encode(point.color, params.blend), 1], (16 + index) * 4)
         avgR += point.color[0]
         avgG += point.color[1]
         avgB += point.color[2]
@@ -493,6 +524,7 @@ export class MeshRenderer {
 
     gl.clear(gl.COLOR_BUFFER_BIT)
     gl.uniform2f(program.grain, params.grain / 255, (params.seed % 997) * 0.37)
+    gl.uniform1i(program.uBlend as WebGLUniformLocation, BLEND_ID[params.blend ?? 'linear'])
     gl.drawElements(gl.TRIANGLES, this.indexCount, gl.UNSIGNED_SHORT, 0)
   }
 
