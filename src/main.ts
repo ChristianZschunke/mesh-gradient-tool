@@ -700,7 +700,7 @@ function renderSwatches() {
     const swatch = document.createElement('button')
     swatch.className = 'swatch'
     swatch.style.background = color
-    swatch.title = `${color.toUpperCase()}: paint selected point`
+    swatch.title = `${color.toUpperCase()}: click to paint selected point, double-click to edit`
     swatch.setAttribute('aria-label', `Use ${color} for the selected point`)
     swatch.addEventListener('click', () => {
       state.points[selected].color = color
@@ -719,6 +719,32 @@ function renderSwatches() {
       })
       swatch.appendChild(x)
     }
+    // Double click: edit this colour; every use of it in the gradient follows
+    const editor = document.createElement('input')
+    editor.type = 'color'
+    editor.className = 'swatch-picker'
+    editor.tabIndex = -1
+    let current = color.toLowerCase()
+    const replaceColor = (next: string) => {
+      if (next === current) return
+      const swap = (c: string) => (c.toLowerCase() === current ? next : c)
+      state.palette = state.palette.map(swap)
+      state.points.forEach((p) => (p.color = swap(p.color)))
+      state.handles.forEach((h) => (h.color = swap(h.color)))
+      state.base = swap(state.base)
+      state.paletteId = 'custom'
+      current = next
+      swatch.style.background = next
+      onChange({ palette: false })
+    }
+    editor.addEventListener('input', () => replaceColor(editor.value.toLowerCase()))
+    editor.addEventListener('change', () => onChange())
+    swatch.addEventListener('dblclick', () => {
+      editor.value = current
+      if (editor.showPicker) editor.showPicker()
+      else editor.click()
+    })
+    swatch.appendChild(editor)
     swatchesEl.appendChild(swatch)
   })
 
